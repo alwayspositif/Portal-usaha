@@ -46,6 +46,13 @@ export interface UserProfile {
   updatedAt?: unknown;
 }
 
+export interface BuyerDirectoryEntry {
+  uid: string;
+  name: string;
+  role: UserRole;
+  status: 'active' | 'pending';
+}
+
 export interface RegistrationRequest {
   id: string;
   email: string;

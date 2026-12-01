@@ -68,6 +68,13 @@ export function CartDrawer({
       setError('Data usaha tidak ditemukan.');
       return;
     }
+    if (
+      currentUser.role === 'pemilik_usaha' &&
+      usaha.ownerUid === currentUser.uid
+    ) {
+      setError('Pemilik usaha tidak dapat berbelanja di usahanya sendiri.');
+      return;
+    }
 
     const group = grouped[usahaId];
     if (!group || group.items.length === 0) return;
@@ -142,6 +149,12 @@ export function CartDrawer({
           ) : (
             usahaIds.map((uId) => {
               const group = grouped[uId];
+              const usahaObj = usahas.find((w) => w.id === uId);
+              const isOwnUsaha = Boolean(
+                currentUser &&
+                  currentUser.role === 'pemilik_usaha' &&
+                  usahaObj?.ownerUid === currentUser.uid
+              );
               const usahaTotal = group.items.reduce(
                 (s, i) => s + i.product.price * i.qty,
                 0
@@ -226,6 +239,11 @@ export function CartDrawer({
                   </div>
 
                   <div className="p-4 bg-white border-t border-[#E5E2DC] space-y-3">
+                    {isOwnUsaha && (
+                      <div className="p-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-lg text-xs text-[#991B1B]">
+                        Pemilik usaha tidak dapat berbelanja di usahanya sendiri. Hapus item ini untuk melanjutkan.
+                      </div>
+                    )}
                     <input
                       type="text"
                       value={notesByUsaha[uId] || ''}
@@ -246,7 +264,7 @@ export function CartDrawer({
                       <button
                         type="button"
                         onClick={() => handleCheckoutUsaha(uId, 'qris')}
-                        disabled={isBusy}
+                        disabled={isBusy || isOwnUsaha}
                         className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
                       >
                         <QrCode className="w-4 h-4 shrink-0" />
@@ -259,7 +277,7 @@ export function CartDrawer({
                       <button
                         type="button"
                         onClick={() => handleCheckoutUsaha(uId, 'later')}
-                        disabled={isBusy}
+                        disabled={isBusy || isOwnUsaha}
                         className="w-full py-2.5 px-4 text-xs font-semibold text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg hover:bg-[#FEF3C7] disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
                       >
                         <Clock className="w-3.5 h-3.5 shrink-0" />

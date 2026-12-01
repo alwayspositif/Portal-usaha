@@ -91,23 +91,164 @@ export function formatDateTime(value: unknown): string {
   }
 }
 
+let sharedAudioCtx: AudioContext | null = null;
+let audioUnlockAttached = false;
+
+function getAudioContext(): AudioContext | null {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function initNotificationAudioUnlock(): () => void {
+  if (typeof window === 'undefined' || audioUnlockAttached) {
+    return () => {};
+  }
+  audioUnlockAttached = true;
+
+  const unlock = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  };
+
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('touchstart', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+
+  return () => {
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('touchstart', unlock);
+    window.removeEventListener('keydown', unlock);
+    audioUnlockAttached = false;
+  };
+}
+
+export function unlockNotificationAudioNow(): void {
+  const ctx = getAudioContext();
+  if (ctx && ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+}
+
 export function playNotificationChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.32);
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 659.25, start: 0, dur: 0.14 },
+      { freq: 880, start: 0.13, dur: 0.16 },
+      { freq: 1046.5, start: 0.27, dur: 0.28 },
+    ];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gain.gain.setValueAtTime(0.001, now + n.start);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.([180, 90, 220]);
+    }
   } catch {
     // Ignore autoplay restriction errors
+  }
+}
+
+export function playPaymentVoiceAlert(
+  buyerName: string,
+  amount: number
+): void {
+  playNotificationChime();
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    const cleanName = (buyerName || 'Pembeli').trim();
+    const cleanAmount = Math.max(0, Math.round(amount));
+    const text =
+      cleanAmount > 0
+        ? `${cleanName} melakukan pembayaran sebesar ${cleanAmount} rupiah`
+        : `${cleanName} melakukan pembayaran`;
+
+    const speak = () => {
+      try {
+        synth.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'id-ID';
+        utter.rate = 1.0;
+        utter.pitch = 1.0;
+        const voices = synth.getVoices();
+        const idVoice = voices.find((v) =>
+          v.lang.toLowerCase().startsWith('id')
+        );
+        if (idVoice) utter.voice = idVoice;
+        synth.speak(utter);
+      } catch {
+        // Ignore speech synthesis errors
+      }
+    };
+
+    window.setTimeout(speak, 420);
+  } catch {
+    // Ignore speech synthesis unsupported errors
+  }
+}
+
+export async function showSystemNotification(
+  title: string,
+  body: string
+): Promise<void> {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      Notification.permission !== 'granted'
+    ) {
+      return;
+    }
+
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && 'showNotification' in reg) {
+        await reg.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: `usahaniaga-${Date.now()}`,
+        });
+        return;
+      }
+    }
+
+    new Notification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+    });
+  } catch {
+    // Ignore browser notification errors in restricted iframes
   }
 }

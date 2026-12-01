@@ -61,6 +61,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserDirectory(data) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'role', 'status', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.role in ['super_admin', 'pemilik_usaha', 'member']
+        && data.status in ['active', 'pending']
+        && data.updatedAt is timestamp;
+    }
+
     function isValidRegistrationRequest(data) {
       return data.keys().hasAll(['email', 'name', 'phone', 'role', 'usahaName', 'usahaAddress', 'usahaDescription', 'applicantUid', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['email', 'name', 'phone', 'role', 'usahaName', 'usahaAddress', 'usahaDescription', 'applicantUid', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'])
@@ -219,6 +229,49 @@ service cloud.firestore {
             && incoming().inviteId == existing().inviteId
             && incoming().registeredByUid == existing().registeredByUid
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // 1b. Non-PII User Directory (uid, name, role, status) for owner-assisted order recording
+    match /user_directory/{userId} {
+      allow get: if isValidId(userId)
+        && isVerifiedUser()
+        && (request.auth.uid == userId || isSuperAdmin() || isPemilikUsaha());
+
+      allow list: if isVerifiedUser()
+        && resource.data.status == 'active';
+
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserDirectory(incoming())
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && incoming().role == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+            && incoming().status == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserDirectory(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && incoming().role == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+            && incoming().status == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt'])
           )
         );
 
@@ -404,23 +457,52 @@ service cloud.firestore {
       allow create: if isValidId(orderId)
         && isVerifiedUser()
         && isValidOrder(incoming())
-        && incoming().buyerUid == request.auth.uid
-        && incoming().status == 'menunggu_pembayaran'
         && incoming().buyerPaidAt == ''
-        && incoming().confirmedAt == ''
-        && incoming().confirmedByUid == ''
         && incoming().rejectionReason == ''
         && (!('isDelivered' in incoming()) || incoming().isDelivered == false)
         && (!('deliveredAt' in incoming()) || incoming().deliveredAt == '')
-        && (!('paidAmount' in incoming()) || incoming().paidAmount == 0)
-        && (!('paidItemIndices' in incoming()) || incoming().paidItemIndices.size() == 0)
         && (!('pendingPaymentAmount' in incoming()) || incoming().pendingPaymentAmount == 0)
         && (!('pendingItemIndices' in incoming()) || incoming().pendingItemIndices.size() == 0)
         && (!('payLater' in incoming()) || incoming().payLater is bool)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/usahas/$(incoming().usahaId))
-        && incoming().usahaOwnerUid == get(/databases/$(database)/documents/usahas/$(incoming().usahaId)).data.ownerUid;
+        && incoming().usahaOwnerUid == get(/databases/$(database)/documents/usahas/$(incoming().usahaId)).data.ownerUid
+        && (
+          // Self-checkout by buyer (Pemilik Usaha cannot buy from their own usaha)
+          (
+            incoming().buyerUid == request.auth.uid
+            && (isSuperAdmin() || incoming().usahaOwnerUid != request.auth.uid)
+            && incoming().status == 'menunggu_pembayaran'
+            && incoming().confirmedAt == ''
+            && incoming().confirmedByUid == ''
+            && (!('paidAmount' in incoming()) || incoming().paidAmount == 0)
+            && (!('paidItemIndices' in incoming()) || incoming().paidItemIndices.size() == 0)
+          ) ||
+          // Usaha owner recording a purchase bought by any OTHER user (cannot add for own usaha/self)
+          (
+            incoming().usahaOwnerUid == request.auth.uid
+            && incoming().buyerUid != request.auth.uid
+            && incoming().buyerUid != incoming().usahaOwnerUid
+            && incoming().status in ['menunggu_pembayaran', 'sudah_bayar']
+            && (
+              (
+                incoming().status == 'menunggu_pembayaran'
+                && incoming().confirmedAt == ''
+                && incoming().confirmedByUid == ''
+                && (!('paidAmount' in incoming()) || incoming().paidAmount == 0)
+                && (!('paidItemIndices' in incoming()) || incoming().paidItemIndices.size() == 0)
+              ) ||
+              (
+                incoming().status == 'sudah_bayar'
+                && incoming().confirmedAt is string && incoming().confirmedAt.size() >= 1
+                && incoming().confirmedByUid == request.auth.uid
+                && incoming().paidAmount == incoming().totalAmount
+                && incoming().paidItemIndices.size() == incoming().items.size()
+              )
+            )
+          )
+        );
 
       allow update: if isValidId(orderId)
         && isVerifiedUser()
@@ -428,7 +510,6 @@ service cloud.firestore {
         && incoming().usahaId == existing().usahaId
         && incoming().buyerUid == existing().buyerUid
         && incoming().usahaOwnerUid == existing().usahaOwnerUid
-        && incoming().totalAmount == existing().totalAmount
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (existing().status != 'sudah_bayar' || existing().usahaOwnerUid == request.auth.uid || isSuperAdmin())
@@ -436,6 +517,7 @@ service cloud.firestore {
           isSuperAdmin() ||
           (
             existing().buyerUid == request.auth.uid
+            && incoming().totalAmount == existing().totalAmount
             && existing().status in ['menunggu_pembayaran', 'ditolak']
             && incoming().status == 'menunggu_konfirmasi'
             && (!('pendingPaymentAmount' in incoming()) || (incoming().pendingPaymentAmount is number && incoming().pendingPaymentAmount > 0 && incoming().pendingPaymentAmount <= existing().totalAmount))
@@ -443,6 +525,7 @@ service cloud.firestore {
           ) ||
           (
             existing().usahaOwnerUid == request.auth.uid
+            && incoming().totalAmount == existing().totalAmount
             && existing().status in ['menunggu_pembayaran', 'menunggu_konfirmasi', 'sudah_bayar', 'ditolak']
             && incoming().status in ['menunggu_pembayaran', 'sudah_bayar', 'ditolak']
             && incoming().confirmedByUid == request.auth.uid
@@ -450,11 +533,15 @@ service cloud.firestore {
           ) ||
           (
             existing().usahaOwnerUid == request.auth.uid
+            && existing().buyerUid != request.auth.uid
+            && existing().buyerUid != existing().usahaOwnerUid
+            && existing().status in ['menunggu_pembayaran', 'ditolak']
             && incoming().status == existing().status
-            && incoming().isDelivered is bool
-            && incoming().deliveredAt is string
-            && incoming().deliveredAt.size() <= 64
-            && incoming().diff(existing()).affectedKeys().hasOnly(['isDelivered', 'deliveredAt', 'updatedAt'])
+            && incoming().items.size() >= existing().items.size()
+            && incoming().totalAmount > existing().totalAmount
+            && (!('paidAmount' in existing()) || incoming().paidAmount == existing().paidAmount)
+            && (!('paidItemIndices' in existing()) || incoming().paidItemIndices == existing().paidItemIndices)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'totalAmount', 'dynamicQrisPayload', 'notes', 'updatedAt'])
           )
         );
 

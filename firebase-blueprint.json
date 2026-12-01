@@ -56,6 +56,37 @@
       },
       "required": ["uid", "email", "name", "phone", "role", "status", "inviteId", "registeredByUid", "createdAt", "updatedAt"]
     },
+    "UserDirectory": {
+      "title": "UserDirectory",
+      "description": "Non-PII public buyer directory (uid, name, role, status) so usaha owners can select any active user when recording purchases.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "pemilik_usaha", "member"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "role", "status", "updatedAt"]
+    },
     "RegistrationRequest": {
       "title": "RegistrationRequest",
       "description": "Self-registration request submitted by prospective member or pemilik usaha awaiting Super Admin approval.",
@@ -509,6 +540,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Approved authenticated user profiles with RBAC role."
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectory" },
+      "description": "Non-PII active user directory for owner-assisted order recording."
     },
     "/registration_requests/{requestId}": {
       "schema": { "$ref": "#/entities/RegistrationRequest" },

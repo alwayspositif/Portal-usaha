@@ -22,6 +22,7 @@ import {
   type AccountInvite,
   type AppNotification,
   type AuthSessionState,
+  type BuyerDirectoryEntry,
   type Order,
   type OrderItem,
   type Product,
@@ -58,6 +59,71 @@ function getTimeMs(val: unknown): number {
     return (val as { toMillis: () => number }).toMillis();
   }
   return 0;
+}
+
+async function upsertUserDirectoryEntry(entry: {
+  uid: string;
+  name: string;
+  role: UserRole;
+  status: 'active' | 'pending';
+}): Promise<void> {
+  if (!entry.uid) return;
+  try {
+    await setDoc(doc(db, 'user_directory', entry.uid), {
+      uid: entry.uid,
+      name: clampStr(entry.name || 'Pengguna', MAX_LENGTHS.name),
+      role: entry.role,
+      status: entry.status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking directory sync
+  }
+}
+
+export async function syncAllUsersToDirectory(users: UserProfile[]): Promise<void> {
+  if (users.length === 0) return;
+  const chunkSize = 150;
+  for (let i = 0; i < users.length; i += chunkSize) {
+    const chunk = users.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const u of chunk) {
+      if (!u.uid) continue;
+      batch.set(doc(db, 'user_directory', u.uid), {
+        uid: u.uid,
+        name: clampStr(u.name || 'Pengguna', MAX_LENGTHS.name),
+        role: u.role,
+        status: (u.status ?? 'active') as 'active' | 'pending',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch {
+      // Non-blocking backfill
+    }
+  }
+}
+
+export function subscribeUserDirectory(
+  onData: (entries: BuyerDirectoryEntry[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'user_directory'),
+    where('status', '==', 'active')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as BuyerDirectoryEntry)
+        .sort((a, b) =>
+          (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase(), 'id')
+        );
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'user_directory')
+  );
 }
 
 export async function syncAuthenticatedUser(firebaseUser: User): Promise<AuthSessionState> {
@@ -98,6 +164,12 @@ export async function syncAuthenticatedUser(firebaseUser: User): Promise<AuthSes
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
       }
+      await upsertUserDirectoryEntry({
+        uid: firebaseUser.uid,
+        name: adminPayload.name,
+        role: 'super_admin',
+        status: 'active',
+      });
       return {
         status: 'approved',
         profile: {
@@ -107,11 +179,23 @@ export async function syncAuthenticatedUser(firebaseUser: User): Promise<AuthSes
         },
       };
     }
+    await upsertUserDirectoryEntry({
+      uid: existingProfile.uid,
+      name: existingProfile.name || fallbackName,
+      role: existingProfile.role,
+      status: (existingProfile.status ?? 'active') as 'active' | 'pending',
+    });
     return { status: 'approved', profile: existingProfile };
   }
 
   // If account was deactivated by Super Admin
   if (existingProfile && existingProfile.status === 'pending') {
+    await upsertUserDirectoryEntry({
+      uid: existingProfile.uid,
+      name: existingProfile.name || fallbackName,
+      role: existingProfile.role,
+      status: 'pending',
+    });
     return {
       status: 'suspended',
       uid: firebaseUser.uid,
@@ -147,6 +231,12 @@ export async function syncAuthenticatedUser(firebaseUser: User): Promise<AuthSes
         // Non-blocking
       }
     }
+    await upsertUserDirectoryEntry({
+      uid: existingProfile.uid,
+      name: existingProfile.name || fallbackName,
+      role: existingProfile.role,
+      status: 'active',
+    });
     return { status: 'approved', profile: existingProfile };
   }
 
@@ -225,11 +315,24 @@ export async function syncAuthenticatedUser(firebaseUser: User): Promise<AuthSes
       }
     }
 
+    await upsertUserDirectoryEntry({
+      uid: existingProfile.uid,
+      name: existingProfile.name || fallbackName,
+      role: existingProfile.role,
+      status: 'active',
+    });
+
     return { status: 'approved', profile: existingProfile };
   }
 
   // Existing active user (e.g. role previously approved/assigned directly by Super Admin)
   if (existingProfile && (existingProfile.status ?? 'active') === 'active') {
+    await upsertUserDirectoryEntry({
+      uid: existingProfile.uid,
+      name: existingProfile.name || fallbackName,
+      role: existingProfile.role,
+      status: 'active',
+    });
     return { status: 'approved', profile: existingProfile };
   }
 
@@ -733,6 +836,16 @@ export async function updateUserByAdmin(
 
   try {
     await updateDoc(doc(db, 'users', uid), payload);
+    const updatedSnap = await getDoc(doc(db, 'users', uid));
+    if (updatedSnap.exists()) {
+      const updatedUser = updatedSnap.data() as UserProfile;
+      await upsertUserDirectoryEntry({
+        uid: updatedUser.uid,
+        name: updatedUser.name,
+        role: updatedUser.role,
+        status: (updatedUser.status ?? 'active') as 'active' | 'pending',
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
@@ -743,6 +856,12 @@ export async function deleteUserByAdmin(uid: string, email?: string): Promise<vo
     await deleteDoc(doc(db, 'users', uid));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+  }
+
+  try {
+    await deleteDoc(doc(db, 'user_directory', uid));
+  } catch {
+    // Non-blocking cleanup
   }
 
   if (email) {
@@ -966,6 +1085,9 @@ export async function createOrderAndNotify(
   notes: string,
   options?: { payLater?: boolean }
 ): Promise<Order> {
+  if (buyer.role !== 'super_admin' && buyer.uid === usaha.ownerUid) {
+    throw new Error('Pemilik usaha tidak dapat berbelanja di usahanya sendiri.');
+  }
   const isPayLater = Boolean(options?.payLater);
   const safeItems = items.slice(0, 30).map((item) => ({
     productId: item.productId,
@@ -1089,6 +1211,251 @@ export async function createOrderAndNotify(
   };
 }
 
+export async function createOrderByOwnerForBuyer(
+  owner: UserProfile,
+  usaha: Usaha,
+  buyer: { uid: string; name: string; role: UserRole },
+  items: OrderItem[],
+  notes: string,
+  options?: { markAsPaid?: boolean }
+): Promise<Order> {
+  if (owner.role !== 'super_admin' && usaha.ownerUid !== owner.uid) {
+    throw new Error('Anda hanya dapat mencatat belanjaan untuk usaha Anda sendiri.');
+  }
+  if (!buyer.uid || buyer.uid === usaha.ownerUid || buyer.uid === owner.uid) {
+    throw new Error(
+      'Pemilik usaha tidak dapat menambahkan barang belanjaan untuk usahanya sendiri.'
+    );
+  }
+
+  const safeItems = items
+    .filter((it) => it.qty > 0 && it.price > 0)
+    .slice(0, 30)
+    .map((item) => ({
+      productId: item.productId,
+      name: clampStr(item.name, MAX_LENGTHS.usahaName),
+      price: Math.max(1, Math.round(item.price)),
+      qty: Math.max(1, Math.round(item.qty)),
+      subtotal: Math.max(1, Math.round(item.price * item.qty)),
+      imageUrl: item.imageUrl.slice(0, MAX_LENGTHS.imageData),
+    }));
+
+  if (safeItems.length === 0) {
+    throw new Error('Pilih minimal 1 produk dan jumlah yang valid.');
+  }
+
+  const markAsPaid = Boolean(options?.markAsPaid);
+  const nowIso = new Date().toISOString();
+  const totalAmount = safeItems.reduce((acc, item) => acc + item.subtotal, 0);
+  const dynamicQrisPayload = usaha.qrisPayload
+    ? buildDynamicQris(usaha.qrisPayload, totalAmount)
+    : '';
+
+  const orderRef = doc(collection(db, 'orders'));
+  const orderCode = generateOrderCode();
+
+  const orderDoc = {
+    orderCode,
+    usahaId: usaha.id,
+    usahaName: clampStr(usaha.name, MAX_LENGTHS.usahaName),
+    usahaOwnerUid: usaha.ownerUid,
+    buyerUid: buyer.uid,
+    buyerName: clampStr(buyer.name, MAX_LENGTHS.name),
+    buyerRole: buyer.role,
+    items: safeItems,
+    totalAmount,
+    notes: clampStr(notes, MAX_LENGTHS.notes),
+    paymentMethod: 'qris' as const,
+    dynamicQrisPayload: clampStr(dynamicQrisPayload, MAX_LENGTHS.qrisPayload),
+    status: markAsPaid ? ('sudah_bayar' as const) : ('menunggu_pembayaran' as const),
+    buyerPaidAt: '',
+    confirmedAt: markAsPaid ? nowIso : '',
+    confirmedByUid: markAsPaid ? owner.uid : '',
+    rejectionReason: '',
+    paidAmount: markAsPaid ? totalAmount : 0,
+    paidItemIndices: markAsPaid ? safeItems.map((_, idx) => idx) : ([] as number[]),
+    pendingPaymentAmount: 0,
+    pendingItemIndices: [] as number[],
+    payLater: !markAsPaid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(orderRef, orderDoc);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${orderRef.id}`);
+  }
+
+  if (!markAsPaid && buyer.uid) {
+    const itemSummary = safeItems.map((i) => `${i.name} (${i.qty}x)`).join(', ');
+    const buyerNotifRef = doc(collection(db, 'notifications'));
+    try {
+      await setDoc(buyerNotifRef, {
+        recipientUid: buyer.uid,
+        usahaId: usaha.id,
+        orderId: orderRef.id,
+        orderCode,
+        type: 'order_unpaid',
+        title: `Belanjaan Baru · ${orderCode}`,
+        message: clampStr(
+          `${usaha.name} menambahkan belanjaan ${itemSummary} total ${formatRupiah(totalAmount)} (Belum Dibayar).`,
+          MAX_LENGTHS.notes
+        ),
+        amount: totalAmount,
+        senderUid: owner.uid,
+        senderName: clampStr(owner.name, MAX_LENGTHS.name),
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `notifications/${buyerNotifRef.id}`
+      );
+    }
+  }
+
+  return {
+    id: orderRef.id,
+    ...orderDoc,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function addItemsToOrderByOwner(
+  order: Order,
+  owner: UserProfile,
+  usaha: Usaha,
+  addedItems: OrderItem[],
+  noteAppend = ''
+): Promise<{ nextTotalAmount: number; addedSubtotal: number }> {
+  if (
+    owner.role !== 'super_admin' &&
+    (usaha.ownerUid !== owner.uid || order.usahaOwnerUid !== owner.uid)
+  ) {
+    throw new Error('Anda hanya dapat menambahkan pesanan pada usaha Anda sendiri.');
+  }
+  if (!order.buyerUid || order.buyerUid === owner.uid || order.buyerUid === usaha.ownerUid) {
+    throw new Error(
+      'Pemilik usaha tidak dapat menambahkan barang belanjaan untuk usahanya sendiri.'
+    );
+  }
+  if (order.status !== 'menunggu_pembayaran' && order.status !== 'ditolak') {
+    throw new Error(
+      'Item hanya dapat ditambahkan pada pesanan yang berstatus Belum Bayar.'
+    );
+  }
+
+  const cleanAdded = addedItems
+    .filter((it) => it.qty > 0 && it.price > 0)
+    .map((item) => ({
+      productId: item.productId,
+      name: clampStr(item.name, MAX_LENGTHS.usahaName),
+      price: Math.max(1, Math.round(item.price)),
+      qty: Math.max(1, Math.round(item.qty)),
+      subtotal: Math.max(1, Math.round(item.price * item.qty)),
+      imageUrl: (item.imageUrl || '').slice(0, MAX_LENGTHS.imageData),
+    }));
+
+  if (cleanAdded.length === 0) {
+    throw new Error('Pilih minimal 1 produk dan jumlah yang valid.');
+  }
+
+  const paidSet = new Set(getOrderPaidItemIndices(order));
+  const nextItems: OrderItem[] = order.items.map((it) => ({ ...it }));
+
+  for (const addItem of cleanAdded) {
+    const matchIdx = nextItems.findIndex(
+      (existing, idx) =>
+        !paidSet.has(idx) &&
+        existing.productId === addItem.productId &&
+        existing.price === addItem.price
+    );
+    if (matchIdx >= 0) {
+      const target = nextItems[matchIdx];
+      const nextQty = target.qty + addItem.qty;
+      nextItems[matchIdx] = {
+        ...target,
+        qty: nextQty,
+        subtotal: Math.max(1, Math.round(target.price * nextQty)),
+      };
+    } else if (nextItems.length < 30) {
+      nextItems.push(addItem);
+    } else {
+      throw new Error('Maksimal 30 jenis item dalam satu kode pesanan.');
+    }
+  }
+
+  const nextTotalAmount = nextItems.reduce((sum, item) => sum + item.subtotal, 0);
+  const addedSubtotal = Math.max(0, nextTotalAmount - order.totalAmount);
+  if (addedSubtotal <= 0) {
+    throw new Error('Total pesanan harus bertambah.');
+  }
+
+  const remainingAfter = Math.max(1, nextTotalAmount - (order.paidAmount || 0));
+  const dynamicQrisPayload = usaha.qrisPayload
+    ? clampStr(
+        buildDynamicQris(usaha.qrisPayload, remainingAfter),
+        MAX_LENGTHS.qrisPayload
+      )
+    : order.dynamicQrisPayload;
+
+  const cleanAppend = noteAppend.trim();
+  const nextNotes = cleanAppend
+    ? clampStr(
+        order.notes ? `${order.notes}; ${cleanAppend}` : cleanAppend,
+        MAX_LENGTHS.notes
+      )
+    : order.notes;
+
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      items: nextItems,
+      totalAmount: nextTotalAmount,
+      dynamicQrisPayload,
+      notes: nextNotes,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+  }
+
+  if (order.buyerUid) {
+    const addedSummary = cleanAdded.map((i) => `${i.name} (${i.qty}x)`).join(', ');
+    const buyerNotifRef = doc(collection(db, 'notifications'));
+    try {
+      await setDoc(buyerNotifRef, {
+        recipientUid: order.buyerUid,
+        usahaId: usaha.id,
+        orderId: order.id,
+        orderCode: order.orderCode,
+        type: 'order_unpaid',
+        title: `Pesanan Ditambahkan · ${order.orderCode}`,
+        message: clampStr(
+          `${usaha.name} menambahkan ${addedSummary} (+${formatRupiah(addedSubtotal)}) ke pesanan ${order.orderCode}. Sisa tagihan: ${formatRupiah(remainingAfter)}.`,
+          MAX_LENGTHS.notes
+        ),
+        amount: remainingAfter,
+        senderUid: owner.uid,
+        senderName: clampStr(owner.name, MAX_LENGTHS.name),
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `notifications/${buyerNotifRef.id}`
+      );
+    }
+  }
+
+  return { nextTotalAmount, addedSubtotal };
+}
+
 export async function submitOrderPayment(
   order: Order,
   buyer: UserProfile,
@@ -1150,14 +1517,14 @@ export async function submitOrderPayment(
         orderCode: order.orderCode,
         type: 'payment_submitted',
         title: isPartial
-          ? `Pembayaran Sebagian QRIS · ${order.orderCode}`
-          : `Pembayaran QRIS · ${order.orderCode}`,
+          ? `Pembayaran Sebagian · ${order.orderCode}`
+          : `Pembayaran Masuk · ${order.orderCode}`,
         message: clampStr(
           selectedLabel
-            ? `${buyer.name} membayar ${selectedLabel} sebesar ${formatRupiah(payAmount)} (sisa sebelumnya ${formatRupiah(remaining)}). Cek mutasi & konfirmasi.`
+            ? `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(payAmount)} untuk ${selectedLabel}.`
             : isPartial
-              ? `${buyer.name} membayar sebagian ${formatRupiah(payAmount)} dari sisa ${formatRupiah(remaining)}. Cek mutasi & konfirmasi.`
-              : `${buyer.name} telah membayar ${formatRupiah(payAmount)}. Cek mutasi & konfirmasi pembayaran.`,
+              ? `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(payAmount)} (sebagian dari ${formatRupiah(remaining)}).`
+              : `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(payAmount)}.`,
           MAX_LENGTHS.notes
         ),
         amount: payAmount,
@@ -1286,14 +1653,14 @@ export async function submitBatchOrderPayments(
         type: 'payment_submitted',
         title:
           usahaOrders.length > 1
-            ? `Pembayaran QRIS (${usahaOrders.length} Pesanan)`
-            : `Pembayaran QRIS · ${first.orderCode}`,
+            ? `Pembayaran Masuk (${usahaOrders.length} Pesanan)`
+            : `Pembayaran Masuk · ${first.orderCode}`,
         message: clampStr(
           hasItemSelection && aggSummary
-            ? `${buyer.name} membayar ${aggSummary} di ${usahaOrders.length} pesanan (${codes}) total ${formatRupiah(sumAmount)}. Cek mutasi & konfirmasi.`
+            ? `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(sumAmount)} (${aggSummary} · ${codes}).`
             : usahaOrders.length > 1
-              ? `${buyer.name} membayar ${usahaOrders.length} pesanan (${codes}) total ${formatRupiah(sumAmount)}. Cek mutasi & konfirmasi.`
-              : `${buyer.name} telah membayar ${formatRupiah(sumAmount)}. Cek mutasi & konfirmasi pembayaran.`,
+              ? `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(sumAmount)} (${codes}).`
+              : `${buyer.name} melakukan pembayaran sebesar ${formatRupiah(sumAmount)}.`,
           MAX_LENGTHS.notes
         ),
         amount: sumAmount,

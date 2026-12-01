@@ -5,14 +5,25 @@ import {
   ChevronUp,
   Edit3,
   ImagePlus,
+  Minus,
   Plus,
   QrCode,
   Search,
+  ShoppingCart,
   Store,
   Trash2,
+  UserPlus,
   XCircle,
 } from 'lucide-react';
-import type { Order, Product, UserProfile, UserRole, Usaha } from '../types';
+import type {
+  BuyerDirectoryEntry,
+  Order,
+  OrderItem,
+  Product,
+  UserProfile,
+  UserRole,
+  Usaha,
+} from '../types';
 import {
   compressImageFile,
   formatDateTime,
@@ -28,8 +39,10 @@ import {
   renderQrToDataUrl,
 } from '../utils/qris';
 import {
+  addItemsToOrderByOwner,
   confirmBatchOrderPayments,
   confirmOrderPayment,
+  createOrderByOwnerForBuyer,
   createProduct,
   deleteOrderHistoryByOwner,
   deleteProduct,
@@ -50,6 +63,7 @@ interface UsahaDashboardViewProps {
   usahas: Usaha[];
   products: Product[];
   orders: Order[];
+  userDirectory: BuyerDirectoryEntry[];
 }
 
 const PRESET_PRODUCT_PHOTOS = [
@@ -64,6 +78,7 @@ export function UsahaDashboardView({
   usahas,
   products,
   orders,
+  userDirectory,
 }: UsahaDashboardViewProps) {
   const myUsahas = useMemo(() => {
     if (currentUser.role === 'super_admin') return usahas;
@@ -102,6 +117,23 @@ export function UsahaDashboardView({
   >('sudah_bayar');
   const [editOrderNote, setEditOrderNote] = useState('');
 
+  // Owner-recorded purchase ("Tambah Belanjaan Pembeli") state
+  const [showAddPurchaseForm, setShowAddPurchaseForm] = useState(false);
+  const [purchaseBuyerUid, setPurchaseBuyerUid] = useState('');
+  const [purchaseQtyByProduct, setPurchaseQtyByProduct] = useState<
+    Record<string, number>
+  >({});
+  const [purchaseNotes, setPurchaseNotes] = useState('');
+  const [purchaseMarkPaid, setPurchaseMarkPaid] = useState(false);
+  const [savingPurchase, setSavingPurchase] = useState(false);
+
+  // Add items directly to an existing unpaid/rejected order
+  const [addingToOrderId, setAddingToOrderId] = useState<string | null>(null);
+  const [addOrderItemQty, setAddOrderItemQty] = useState<Record<string, number>>(
+    {}
+  );
+  const [addOrderNote, setAddOrderNote] = useState('');
+
   // Product form
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [prodName, setProdName] = useState('');
@@ -135,6 +167,14 @@ export function UsahaDashboardView({
       setQrisMerchantName(activeUsaha.qrisMerchantName);
       setQrisNmid(activeUsaha.qrisNmid);
     }
+    setShowAddPurchaseForm(false);
+    setPurchaseBuyerUid('');
+    setPurchaseQtyByProduct({});
+    setPurchaseNotes('');
+    setPurchaseMarkPaid(false);
+    setAddingToOrderId(null);
+    setAddOrderItemQty({});
+    setAddOrderNote('');
   }, [activeUsaha?.id]);
 
   useEffect(() => {
@@ -161,10 +201,87 @@ export function UsahaDashboardView({
     [products, activeUsaha]
   );
 
+  const activeUsahaProducts = useMemo(
+    () => usahaProducts.filter((p) => p.isAvailable),
+    [usahaProducts]
+  );
+
   const shopOrders = useMemo(() => {
     if (!activeUsaha) return [];
     return orders.filter((o) => o.usahaId === activeUsaha.id);
   }, [orders, activeUsaha]);
+
+  const availableBuyers = useMemo(() => {
+    const map = new Map<
+      string,
+      { uid: string; name: string; role: UserRole }
+    >();
+
+    for (const u of userDirectory) {
+      if (u.status !== 'active' || !u.uid) continue;
+      map.set(u.uid, {
+        uid: u.uid,
+        name: u.name || 'Pengguna',
+        role: u.role,
+      });
+    }
+
+    for (const w of usahas) {
+      if (!w.ownerUid || map.has(w.ownerUid)) continue;
+      map.set(w.ownerUid, {
+        uid: w.ownerUid,
+        name: w.ownerName || 'Pemilik Usaha',
+        role: 'pemilik_usaha',
+      });
+    }
+
+    for (const o of shopOrders) {
+      if (!o.buyerUid || map.has(o.buyerUid)) continue;
+      map.set(o.buyerUid, {
+        uid: o.buyerUid,
+        name: o.buyerName || 'Pembeli',
+        role: (o.buyerRole || 'member') as UserRole,
+      });
+    }
+
+    return Array.from(map.values())
+      .filter(
+        (b) =>
+          b.uid !== currentUser.uid &&
+          b.uid !== (activeUsaha?.ownerUid || '')
+      )
+      .sort((a, b) =>
+        a.name.toLowerCase().localeCompare(b.name.toLowerCase(), 'id')
+      );
+  }, [userDirectory, usahas, shopOrders, currentUser.uid, activeUsaha?.ownerUid]);
+
+  const selectedPurchaseBuyer = useMemo(
+    () => availableBuyers.find((b) => b.uid === purchaseBuyerUid) || null,
+    [availableBuyers, purchaseBuyerUid]
+  );
+
+  const selectedPurchaseItems = useMemo<OrderItem[]>(() => {
+    const items: OrderItem[] = [];
+    for (const p of activeUsahaProducts) {
+      const qty = purchaseQtyByProduct[p.id] || 0;
+      if (qty > 0) {
+        items.push({
+          productId: p.id,
+          name: p.name,
+          price: p.price,
+          qty,
+          subtotal: p.price * qty,
+          imageUrl: p.imageUrl || '',
+        });
+      }
+    }
+    return items;
+  }, [activeUsahaProducts, purchaseQtyByProduct]);
+
+  const purchaseDraftTotal = useMemo(
+    () => selectedPurchaseItems.reduce((sum, item) => sum + item.subtotal, 0),
+    [selectedPurchaseItems]
+  );
 
   // Group ALL shop orders by buyer (sorted by buyer name & date, unpaid on top with red background)
   const buyerOrderGroups = useMemo(() => {
@@ -689,6 +806,176 @@ export function UsahaDashboardView({
     });
   };
 
+  const handlePurchaseQtyDelta = (productId: string, delta: number) => {
+    setPurchaseQtyByProduct((prev) => {
+      const current = prev[productId] || 0;
+      const next = Math.max(0, Math.min(99, current + delta));
+      if (next === 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: next };
+    });
+  };
+
+  const openAddPurchaseForBuyer = (buyerUid?: string) => {
+    setFeedback(null);
+    if (buyerUid && availableBuyers.some((b) => b.uid === buyerUid)) {
+      setPurchaseBuyerUid(buyerUid);
+    } else if (!purchaseBuyerUid && availableBuyers.length > 0) {
+      setPurchaseBuyerUid(availableBuyers[0].uid);
+    }
+    setShowAddPurchaseForm(true);
+  };
+
+  const handleSubmitOwnerPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeUsaha) return;
+    if (!selectedPurchaseBuyer) {
+      setFeedback({
+        type: 'err',
+        text: 'Pilih pembeli terlebih dahulu (tidak boleh usaha sendiri).',
+      });
+      return;
+    }
+    if (
+      selectedPurchaseBuyer.uid === currentUser.uid ||
+      selectedPurchaseBuyer.uid === activeUsaha.ownerUid
+    ) {
+      setFeedback({
+        type: 'err',
+        text: 'Pemilik usaha tidak dapat menambahkan barang belanjaan untuk usahanya sendiri.',
+      });
+      return;
+    }
+    if (selectedPurchaseItems.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Pilih minimal 1 produk yang dibeli.',
+      });
+      return;
+    }
+
+    setSavingPurchase(true);
+    setFeedback(null);
+    try {
+      const created = await createOrderByOwnerForBuyer(
+        currentUser,
+        activeUsaha,
+        selectedPurchaseBuyer,
+        selectedPurchaseItems,
+        purchaseNotes,
+        { markAsPaid: purchaseMarkPaid }
+      );
+      setExpandedOrderBuyers((prev) => ({
+        ...prev,
+        [selectedPurchaseBuyer.uid]: true,
+      }));
+      setPurchaseQtyByProduct({});
+      setPurchaseNotes('');
+      setPurchaseMarkPaid(false);
+      setShowAddPurchaseForm(false);
+      setFeedback({
+        type: 'ok',
+        text: `Belanjaan ${created.orderCode} untuk ${selectedPurchaseBuyer.name} (${formatRupiah(created.totalAmount)}) dicatat sebagai ${purchaseMarkPaid ? 'Sudah Bayar' : 'Belum Bayar'}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mencatat barang belanjaan pembeli.',
+      });
+    } finally {
+      setSavingPurchase(false);
+    }
+  };
+
+  const handleAddOrderQtyDelta = (productId: string, delta: number) => {
+    setAddOrderItemQty((prev) => {
+      const current = prev[productId] || 0;
+      const next = Math.max(0, Math.min(99, current + delta));
+      if (next === 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: next };
+    });
+  };
+
+  const openAddItemsToOrder = (order: Order) => {
+    setFeedback(null);
+    setEditingOrderId(null);
+    setRejectingOrderId(null);
+    setConfirmDeleteOrderId(null);
+    if (addingToOrderId === order.id) {
+      setAddingToOrderId(null);
+      setAddOrderItemQty({});
+      setAddOrderNote('');
+      return;
+    }
+    setAddingToOrderId(order.id);
+    setAddOrderItemQty({});
+    setAddOrderNote('');
+  };
+
+  const handleSaveAddedItemsToOrder = async (order: Order) => {
+    if (!activeUsaha) return;
+    const addedItems: OrderItem[] = [];
+    for (const p of activeUsahaProducts) {
+      const qty = addOrderItemQty[p.id] || 0;
+      if (qty > 0) {
+        addedItems.push({
+          productId: p.id,
+          name: p.name,
+          price: p.price,
+          qty,
+          subtotal: p.price * qty,
+          imageUrl: p.imageUrl || '',
+        });
+      }
+    }
+    if (addedItems.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Pilih minimal 1 produk yang akan ditambahkan ke pesanan ini.',
+      });
+      return;
+    }
+
+    setBusyOrderId(order.id);
+    setFeedback(null);
+    try {
+      const { nextTotalAmount, addedSubtotal } = await addItemsToOrderByOwner(
+        order,
+        currentUser,
+        activeUsaha,
+        addedItems,
+        addOrderNote
+      );
+      setAddingToOrderId(null);
+      setAddOrderItemQty({});
+      setAddOrderNote('');
+      setFeedback({
+        type: 'ok',
+        text: `Berhasil menambahkan item (${formatRupiah(addedSubtotal)}) ke pesanan ${order.orderCode} milik ${order.buyerName}. Total baru: ${formatRupiah(nextTotalAmount)}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menambahkan item ke pesanan.',
+      });
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
   if (!activeUsaha) {
     return (
       <div className="bg-white border border-[#E5E2DC] rounded-xl p-12 text-center space-y-3">
@@ -812,17 +1099,226 @@ export function UsahaDashboardView({
                 </label>
               )}
             </div>
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={orderSearch}
-                onChange={(e) => setOrderSearch(e.target.value)}
-                placeholder="Cari nama pembeli, kode, atau produk..."
-                className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#0F766E]"
-              />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  if (showAddPurchaseForm) {
+                    setShowAddPurchaseForm(false);
+                  } else {
+                    openAddPurchaseForBuyer();
+                  }
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showAddPurchaseForm
+                    ? 'bg-[#EDEAE4] text-[#14171A]'
+                    : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                }`}
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>
+                  {showAddPurchaseForm
+                    ? 'Tutup Form Belanjaan'
+                    : '+ Tambah Belanjaan Pembeli'}
+                </span>
+              </button>
+
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Cari nama pembeli, kode, atau produk..."
+                  className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
             </div>
           </div>
+
+          {showAddPurchaseForm && (
+            <form
+              onSubmit={handleSubmitOwnerPurchase}
+              className="bg-white border border-[#99F6E4] rounded-xl p-5 space-y-4 shadow-xs"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E5E2DC]">
+                <div className="flex items-start gap-2.5">
+                  <ShoppingCart className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[#14171A]">
+                      Tambah Barang Belanjaan Pembeli
+                    </h3>
+                    <p className="text-xs text-[#6B7280]">
+                      Catat belanjaan user lain (Super Admin, Pemilik Usaha lain, atau Member). Anda tidak dapat mencatat belanjaan untuk usaha sendiri.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPurchaseForm(false)}
+                  className="text-xs font-medium text-[#6B7280] hover:text-[#14171A] self-start sm:self-auto cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#374151]">
+                    Pilih Pembeli
+                  </label>
+                  {availableBuyers.length === 0 ? (
+                    <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg text-xs text-[#92400E]">
+                      Belum ada user lain yang aktif. Super Admin, Pemilik Usaha lain, atau Member yang sudah aktif akan muncul otomatis di daftar ini.
+                    </div>
+                  ) : (
+                    <select
+                      required
+                      value={purchaseBuyerUid}
+                      onChange={(e) => setPurchaseBuyerUid(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                    >
+                      <option value="">-- Pilih pembeli --</option>
+                      {availableBuyers.map((b) => (
+                        <option key={b.uid} value={b.uid}>
+                          {b.name} ({getRoleLabel(b.role)})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#374151]">
+                    Status Pembayaran Awal
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPurchaseMarkPaid(false)}
+                      className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                        !purchaseMarkPaid
+                          ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                          : 'bg-white border-[#E5E2DC] text-[#4B5563] hover:bg-[#F8F7F4]'
+                      }`}
+                    >
+                      Belum Bayar (Tagihan)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPurchaseMarkPaid(true)}
+                      className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                        purchaseMarkPaid
+                          ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                          : 'bg-white border-[#E5E2DC] text-[#4B5563] hover:bg-[#F8F7F4]'
+                      }`}
+                    >
+                      Sudah Bayar (Lunas)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-[#374151]">
+                  Pilih Barang Belanjaan ({activeUsahaProducts.length} produk aktif)
+                </label>
+                {activeUsahaProducts.length === 0 ? (
+                  <div className="p-4 bg-[#F8F7F4] border border-[#E5E2DC] rounded-lg text-xs text-[#6B7280]">
+                    Belum ada produk aktif di usaha ini. Tambahkan produk terlebih dahulu di tab Tambah Produk.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                    {activeUsahaProducts.map((prod) => {
+                      const qty = purchaseQtyByProduct[prod.id] || 0;
+                      return (
+                        <div
+                          key={prod.id}
+                          className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${
+                            qty > 0
+                              ? 'bg-[#F0FDFA] border-[#99F6E4]'
+                              : 'bg-[#F8F7F4]/60 border-[#E5E2DC]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-[#14171A] truncate">
+                              {prod.name}
+                            </p>
+                            <p className="text-xs font-mono tabular-nums text-[#0F766E]">
+                              {formatRupiah(prod.price)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handlePurchaseQtyDelta(prod.id, -1)}
+                              disabled={qty === 0}
+                              aria-label={`Kurangi ${prod.name}`}
+                              className="w-7 h-7 flex items-center justify-center rounded-md border border-[#E5E2DC] bg-white text-[#14171A] hover:bg-[#EDEAE4] disabled:opacity-40 cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-6 text-center text-xs font-mono font-bold tabular-nums">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handlePurchaseQtyDelta(prod.id, 1)}
+                              aria-label={`Tambah ${prod.name}`}
+                              className="w-7 h-7 flex items-center justify-center rounded-md border border-[#0F766E] bg-[#0F766E] text-white hover:bg-[#115E59] cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-2 border-t border-[#E5E2DC]">
+                <div className="flex-1 space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#374151]">
+                    Catatan (opsional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={purchaseNotes}
+                    onChange={(e) => setPurchaseNotes(e.target.value)}
+                    placeholder="Mis. titip ambil di kasir atau catatan belanja"
+                    className="w-full px-3.5 py-2 text-xs bg-white border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                  <div className="text-left sm:text-right">
+                    <p className="text-[11px] text-[#6B7280]">
+                      Total ({selectedPurchaseItems.reduce((s, i) => s + i.qty, 0)} item)
+                    </p>
+                    <p className="text-base font-bold font-mono tabular-nums text-[#14171A]">
+                      {formatRupiah(purchaseDraftTotal)}
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={
+                      savingPurchase ||
+                      !selectedPurchaseBuyer ||
+                      selectedPurchaseItems.length === 0
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>
+                      {savingPurchase ? 'Menyimpan...' : 'Catat Belanjaan'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
 
           {buyerOrderGroups.length === 0 ? (
             <div className="bg-white border border-[#E5E2DC] rounded-xl p-10 text-center text-sm text-[#6B7280]">
@@ -920,6 +1416,17 @@ export function UsahaDashboardView({
                             </span>
                           </div>
                         </button>
+                        {group.buyerUid &&
+                          group.buyerUid !== currentUser.uid &&
+                          group.buyerUid !== activeUsaha.ownerUid && (
+                            <button
+                              type="button"
+                              onClick={() => openAddPurchaseForBuyer(group.buyerUid)}
+                              className="px-2.5 py-1.5 text-[11px] font-semibold text-[#0F766E] bg-white border border-[#99F6E4] rounded-lg hover:bg-[#F0FDFA] cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                            >
+                              + Tambah Belanjaan
+                            </button>
+                          )}
                       </div>
                     </div>
 
@@ -934,8 +1441,15 @@ export function UsahaDashboardView({
                           const canConfirm = isWaitingConfirm;
                           const canDelete =
                             order.status === 'sudah_bayar' || order.status === 'ditolak';
+                          const canAddItemsToOrder =
+                            (order.status === 'menunggu_pembayaran' ||
+                              order.status === 'ditolak') &&
+                            Boolean(order.buyerUid) &&
+                            order.buyerUid !== currentUser.uid &&
+                            order.buyerUid !== activeUsaha.ownerUid;
                           const isRejecting = rejectingOrderId === order.id;
                           const isEditing = editingOrderId === order.id;
+                          const isAddingItems = addingToOrderId === order.id;
                           const remaining = getOrderRemainingAmount(order) || order.totalAmount;
                           const paidSet = new Set(getOrderPaidItemIndices(order));
                           const isOrderChecked = selectedConfirmOrderIds.includes(order.id);
@@ -1160,10 +1674,27 @@ export function UsahaDashboardView({
                                         </>
                                       )}
 
+                                      {canAddItemsToOrder && (
+                                        <button
+                                          type="button"
+                                          disabled={busyOrderId === order.id}
+                                          onClick={() => openAddItemsToOrder(order)}
+                                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                                            isAddingItems
+                                              ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                                              : 'bg-white text-[#0F766E] border-[#99F6E4] hover:bg-[#F0FDFA]'
+                                          }`}
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                          <span>Tambah Pesanan</span>
+                                        </button>
+                                      )}
+
                                       <button
                                         type="button"
                                         onClick={() => {
                                           setConfirmDeleteOrderId(null);
+                                          setAddingToOrderId(null);
                                           startEditOrder(order);
                                         }}
                                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#14171A] bg-white border border-[#E5E2DC] rounded-lg hover:bg-[#EDEAE4] cursor-pointer"
@@ -1289,6 +1820,120 @@ export function UsahaDashboardView({
                                     >
                                       Batal
                                     </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Inline Add Items to Existing Order */}
+                              {isAddingItems && (
+                                <div className="pt-3 border-t border-[#99F6E4] space-y-3">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs font-bold text-[#0F766E]">
+                                      Tambahkan Item ke Pesanan {order.orderCode} ({order.buyerName})
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => setAddingToOrderId(null)}
+                                      className="text-xs font-medium text-[#6B7280] hover:text-[#14171A] cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+
+                                  {activeUsahaProducts.length === 0 ? (
+                                    <p className="text-xs text-[#6B7280]">
+                                      Belum ada produk aktif di usaha ini.
+                                    </p>
+                                  ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
+                                      {activeUsahaProducts.map((prod) => {
+                                        const qty = addOrderItemQty[prod.id] || 0;
+                                        return (
+                                          <div
+                                            key={`add-${order.id}-${prod.id}`}
+                                            className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border ${
+                                              qty > 0
+                                                ? 'bg-[#F0FDFA] border-[#99F6E4]'
+                                                : 'bg-white border-[#E5E2DC]'
+                                            }`}
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <p className="text-xs font-semibold text-[#14171A] truncate">
+                                                {prod.name}
+                                              </p>
+                                              <p className="text-[11px] font-mono tabular-nums text-[#0F766E]">
+                                                {formatRupiah(prod.price)}
+                                              </p>
+                                            </div>
+                                            <div className="flex items-center gap-1 shrink-0">
+                                              <button
+                                                type="button"
+                                                disabled={qty === 0}
+                                                onClick={() =>
+                                                  handleAddOrderQtyDelta(prod.id, -1)
+                                                }
+                                                aria-label={`Kurangi ${prod.name}`}
+                                                className="w-6 h-6 flex items-center justify-center rounded border border-[#E5E2DC] bg-white text-[#14171A] hover:bg-[#EDEAE4] disabled:opacity-40 cursor-pointer"
+                                              >
+                                                <Minus className="w-3 h-3" />
+                                              </button>
+                                              <span className="w-5 text-center text-xs font-mono font-bold tabular-nums">
+                                                {qty}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleAddOrderQtyDelta(prod.id, 1)
+                                                }
+                                                aria-label={`Tambah ${prod.name}`}
+                                                className="w-6 h-6 flex items-center justify-center rounded border border-[#0F766E] bg-[#0F766E] text-white hover:bg-[#115E59] cursor-pointer"
+                                              >
+                                                <Plus className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                    <input
+                                      type="text"
+                                      maxLength={150}
+                                      value={addOrderNote}
+                                      onChange={(e) => setAddOrderNote(e.target.value)}
+                                      placeholder="Catatan tambahan (opsional)"
+                                      className="flex-1 px-3 py-1.5 text-xs bg-white border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                                    />
+                                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                                      <span className="text-xs font-mono font-bold text-[#0F766E]">
+                                        +
+                                        {formatRupiah(
+                                          activeUsahaProducts.reduce(
+                                            (sum, p) =>
+                                              sum +
+                                              (addOrderItemQty[p.id] || 0) * p.price,
+                                            0
+                                          )
+                                        )}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          busyOrderId === order.id ||
+                                          Object.values(addOrderItemQty).every(
+                                            (q) => !q
+                                          )
+                                        }
+                                        onClick={() => handleSaveAddedItemsToOrder(order)}
+                                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                      >
+                                        {busyOrderId === order.id
+                                          ? 'Menyimpan...'
+                                          : 'Simpan Tambahan'}
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               )}

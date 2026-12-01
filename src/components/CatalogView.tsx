@@ -17,6 +17,7 @@ export function CatalogView({
   usahas,
   products,
   cart,
+  currentUser,
   onAddToCart,
   onUpdateQty,
 }: CatalogViewProps) {
@@ -184,6 +185,12 @@ export function CatalogView({
               const usahaObj = usahas.find((w) => w.id === product.usahaId);
               const isAvailable =
                 product.isAvailable && (usahaObj ? usahaObj.isOpen : true);
+              const isOwnUsaha = Boolean(
+                currentUser &&
+                  currentUser.role === 'pemilik_usaha' &&
+                  (product.ownerUid === currentUser.uid ||
+                    usahaObj?.ownerUid === currentUser.uid)
+              );
 
               return (
                 <article
@@ -228,6 +235,11 @@ export function CatalogView({
                           {product.description}
                         </p>
                       )}
+                      {isOwnUsaha && (
+                        <p className="text-[11px] font-medium text-[#B45309]">
+                          Produk usaha Anda sendiri (tidak dapat dibeli)
+                        </p>
+                      )}
                     </div>
 
                     <div className="pt-3 border-t border-[#E5E2DC] flex items-center justify-between gap-3">
@@ -237,7 +249,11 @@ export function CatalogView({
                         </p>
                       </div>
 
-                      {qty > 0 ? (
+                      {isOwnUsaha ? (
+                        <span className="px-3 py-2 text-xs font-semibold text-[#6B7280] bg-[#F3F1EC] border border-[#E5E2DC] rounded-lg whitespace-nowrap shrink-0">
+                          Usaha Sendiri
+                        </span>
+                      ) : qty > 0 ? (
                         <div className="flex items-center gap-1.5 bg-[#F8F7F4] border border-[#E5E2DC] rounded-lg p-1">
                           <button
                             type="button"

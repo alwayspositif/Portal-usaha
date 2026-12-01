@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { AlertTriangle, Bell, Clock, LogOut, QrCode, ShoppingBag, Store, UserPlus, UserX, X } from 'lucide-react';
+import { AlertTriangle, Bell, BellRing, Clock, LogOut, QrCode, ShoppingBag, Store, UserPlus, UserX, Volume2, X } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import type {
   AccountInvite,
   AuthSessionState,
+  BuyerDirectoryEntry,
   CartItem,
   Order,
   Product,
@@ -25,9 +26,18 @@ import {
   subscribeProducts,
   subscribeRegistrationRequests,
   subscribeUsahas,
+  subscribeUserDirectory,
+  syncAllUsersToDirectory,
   syncAuthenticatedUser,
 } from './services/firestoreService';
-import { formatRupiah, playNotificationChime } from './utils/format';
+import {
+  formatRupiah,
+  initNotificationAudioUnlock,
+  playNotificationChime,
+  playPaymentVoiceAlert,
+  showSystemNotification,
+  unlockNotificationAudioNow,
+} from './utils/format';
 import { getRoleLabel } from './components/StatusText';
 import { CatalogView } from './components/CatalogView';
 import { CartDrawer } from './components/CartDrawer';
@@ -37,11 +47,20 @@ import { UsahaDashboardView } from './components/UsahaDashboardView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { RegisterMemberView } from './components/RegisterMemberView';
 import { RegistrationModal } from './components/RegistrationModal';
+import {
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAInstallButton';
 
 type ActiveTab = 'katalog' | 'history' | 'usaha' | 'daftar_member' | 'admin';
 
 function mapFirebaseAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    return `Domain "${host}" belum terdaftar di Firebase Authentication. Tambahkan "${host}" di Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
   if (
     raw.includes('auth/popup-closed-by-user') ||
     raw.includes('auth/cancelled-popup-request')
@@ -68,6 +87,7 @@ export default function App() {
   const [buyerOrders, setBuyerOrders] = useState<Order[]>([]);
   const [ownerOrders, setOwnerOrders] = useState<Order[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [userDirectory, setUserDirectory] = useState<BuyerDirectoryEntry[]>([]);
   const [invites, setInvites] = useState<AccountInvite[]>([]);
   const [registrationRequests, setRegistrationRequests] = useState<
     RegistrationRequest[]
@@ -93,11 +113,30 @@ export default function App() {
     targetTab: ActiveTab;
     notifId?: string;
   } | null>(null);
+  const [paymentPopup, setPaymentPopup] = useState<{
+    id: string;
+    buyerName: string;
+    amount: number;
+    orderCode: string;
+    message: string;
+    notifId?: string;
+  } | null>(null);
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
 
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const initialNotifLoadedRef = useRef(false);
   const seenRegReqIdsRef = useRef<Set<string>>(new Set());
   const initialRegLoadedRef = useRef(false);
+
+  useEffect(() => {
+    return initNotificationAudioUnlock();
+  }, []);
 
   const currentUser: UserProfile | null =
     sessionState?.status === 'approved' ? sessionState.profile : null;
@@ -191,10 +230,13 @@ export default function App() {
     const unsubs: Array<() => void> = [];
 
     if (currentUser.role === 'super_admin') {
-      // Super Admin strictly manages Pemilik Usaha, Member, and Registration Requests (no transactions/QRIS)
-      unsubs.push(subscribeAllUsers(setAllUsers));
+      unsubs.push(
+        subscribeAllUsers((users) => {
+          setAllUsers(users);
+          syncAllUsersToDirectory(users);
+        })
+      );
       unsubs.push(subscribeInvites(currentUser, setInvites));
-      unsubs.push(subscribeUsahas(setUsahas));
       unsubs.push(
         subscribeRegistrationRequests((reqs) => {
           setRegistrationRequests(reqs);
@@ -221,32 +263,47 @@ export default function App() {
           }
         })
       );
-    } else {
-      // Pemilik Usaha & Member: catalog, cart, orders, and notifications
-      unsubs.push(subscribeUsahas(setUsahas));
-      unsubs.push(subscribeProducts(setProducts));
-      unsubs.push(subscribeBuyerOrders(currentUser.uid, setBuyerOrders));
-      unsubs.push(
-        subscribeNotifications(currentUser.uid, (items) => {
-          const relevantItems = items.filter(
-            (n) =>
-              n.type !== 'payment_confirmed' &&
-              n.type !== 'payment_rejected'
+    }
+
+    // All approved roles (Super Admin, Pemilik Usaha, Member) can browse & shop
+    unsubs.push(subscribeUsahas(setUsahas));
+    unsubs.push(subscribeProducts(setProducts));
+    unsubs.push(subscribeBuyerOrders(currentUser.uid, setBuyerOrders));
+    unsubs.push(
+      subscribeNotifications(currentUser.uid, (items) => {
+        const relevantItems = items.filter(
+          (n) =>
+            n.type !== 'payment_confirmed' &&
+            n.type !== 'payment_rejected'
+        );
+        if (!initialNotifLoadedRef.current) {
+          for (const n of relevantItems) seenNotifIdsRef.current.add(n.id);
+          initialNotifLoadedRef.current = true;
+        } else {
+          const newestUnread = relevantItems.find(
+            (n) => !n.isRead && !seenNotifIdsRef.current.has(n.id)
           );
-          if (!initialNotifLoadedRef.current) {
-            for (const n of relevantItems) seenNotifIdsRef.current.add(n.id);
-            initialNotifLoadedRef.current = true;
-          } else {
-            const newestUnread = relevantItems.find(
-              (n) => !n.isRead && !seenNotifIdsRef.current.has(n.id)
-            );
-            for (const n of relevantItems) seenNotifIdsRef.current.add(n.id);
-            if (newestUnread) {
+          for (const n of relevantItems) seenNotifIdsRef.current.add(n.id);
+          if (newestUnread) {
+            if (newestUnread.type === 'payment_submitted') {
+              const buyerName = newestUnread.senderName || 'Pembeli';
+              const paidAmount = newestUnread.amount || 0;
+              setPaymentPopup({
+                id: newestUnread.id,
+                buyerName,
+                amount: paidAmount,
+                orderCode: newestUnread.orderCode || '',
+                message: newestUnread.message,
+                notifId: newestUnread.id,
+              });
+              playPaymentVoiceAlert(buyerName, paidAmount);
+              showSystemNotification(
+                'Pembayaran Masuk!',
+                `${buyerName} melakukan pembayaran sebesar ${formatRupiah(paidAmount)}`
+              );
+            } else {
               const targetTab: ActiveTab =
-                newestUnread.type === 'new_order' ||
-                newestUnread.type === 'payment_submitted'
-                  ? 'usaha'
-                  : 'history';
+                newestUnread.type === 'new_order' ? 'usaha' : 'history';
               setLiveToast({
                 id: newestUnread.id,
                 title: newestUnread.title,
@@ -256,14 +313,16 @@ export default function App() {
                 notifId: newestUnread.id,
               });
               playNotificationChime();
+              showSystemNotification(newestUnread.title, newestUnread.message);
             }
           }
-        })
-      );
+        }
+      })
+    );
 
-      if (currentUser.role === 'pemilik_usaha') {
-        unsubs.push(subscribeOwnerOrders(currentUser.uid, setOwnerOrders));
-      }
+    if (currentUser.role === 'pemilik_usaha') {
+      unsubs.push(subscribeOwnerOrders(currentUser.uid, setOwnerOrders));
+      unsubs.push(subscribeUserDirectory(setUserDirectory));
     }
 
     return () => {
@@ -286,9 +345,25 @@ export default function App() {
   const handleLogout = async () => {
     await signOut(auth);
     setCart([]);
+    setUserDirectory([]);
+    setPaymentPopup(null);
+    setLiveToast(null);
     setSessionState(null);
     setAuthError('');
     setActiveTab('katalog');
+  };
+
+  const handleEnableNotificationsAndSound = async () => {
+    unlockNotificationAudioNow();
+    playNotificationChime();
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      try {
+        const res = await Notification.requestPermission();
+        setNotifPermission(res);
+      } catch {
+        // Ignore browser permission errors
+      }
+    }
   };
 
   const openRegistrationModal = (mode: 'member' | 'usaha') => {
@@ -298,6 +373,15 @@ export default function App() {
   };
 
   const handleAddToCart = (product: Product) => {
+    const usahaObj = usahas.find((w) => w.id === product.usahaId);
+    if (
+      currentUser &&
+      currentUser.role === 'pemilik_usaha' &&
+      (product.ownerUid === currentUser.uid ||
+        usahaObj?.ownerUid === currentUser.uid)
+    ) {
+      return;
+    }
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
       if (existing) {
@@ -411,8 +495,30 @@ export default function App() {
           </button>
 
           {currentUser ? (
-            isSuperAdmin ? (
-              <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#4B5563]">
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#4B5563]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('katalog')}
+                className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                  activeTab === 'katalog'
+                    ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
+                    : 'hover:text-[#14171A]'
+                }`}
+              >
+                Katalog
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
+                    : 'hover:text-[#14171A]'
+                }`}
+              >
+                History Belanja
+              </button>
+              {isSuperAdmin && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('admin')}
@@ -427,86 +533,51 @@ export default function App() {
                     ? ` (${pendingRegistrationCount})`
                     : ''}
                 </button>
-              </nav>
-            ) : (
-              <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#4B5563]">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('katalog')}
-                  className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                    activeTab === 'katalog'
-                      ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
-                      : 'hover:text-[#14171A]'
-                  }`}
-                >
-                  Katalog
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('history')}
-                  className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                    activeTab === 'history'
-                      ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
-                      : 'hover:text-[#14171A]'
-                  }`}
-                >
-                  History Belanja
-                </button>
-                {currentUser.role === 'pemilik_usaha' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('usaha')}
-                      className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                        activeTab === 'usaha'
-                          ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
-                          : 'hover:text-[#14171A]'
-                      }`}
-                    >
-                      Kelola Usaha
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('daftar_member')}
-                      className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
-                        activeTab === 'daftar_member'
-                          ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
-                          : 'hover:text-[#14171A]'
-                      }`}
-                    >
-                      Daftar Member
-                    </button>
-                  </>
-                )}
-              </nav>
-            )
+              )}
+              {currentUser.role === 'pemilik_usaha' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('usaha')}
+                    className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                      activeTab === 'usaha'
+                        ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
+                        : 'hover:text-[#14171A]'
+                    }`}
+                  >
+                    Kelola Usaha
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('daftar_member')}
+                    className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                      activeTab === 'daftar_member'
+                        ? 'text-[#0F766E] border-b-2 border-[#0F766E] font-semibold'
+                        : 'hover:text-[#14171A]'
+                    }`}
+                  >
+                    Daftar Member
+                  </button>
+                </>
+              )}
+            </nav>
           ) : (
             <div className="hidden md:block" />
           )}
 
           <div className="shrink-0 flex items-center gap-2 sm:gap-3">
+            <PWAInstallButton />
             {currentUser ? (
-              isSuperAdmin ? (
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#4B5563] bg-[#F3F1EC] rounded-lg hover:text-[#DC2626] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Keluar</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setCartOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <ShoppingBag className="w-4 h-4" />
-                  <span>
-                    Keranjang{totalCartCount > 0 ? ` (${totalCartCount})` : ''}
-                  </span>
-                </button>
-              )
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>
+                  Keranjang{totalCartCount > 0 ? ` (${totalCartCount})` : ''}
+                </span>
+              </button>
             ) : sessionState ? (
               <button
                 type="button"
@@ -541,13 +612,7 @@ export default function App() {
 
       {/* Workspace Sub-Bar */}
       {currentUser && (
-        <div
-          className={`border-b border-[#E5E2DC] ${
-            !isSuperAdmin
-              ? 'sticky top-16 z-30 bg-[#EDEAE4]/95 backdrop-blur-xs'
-              : 'bg-[#EDEAE4]/65'
-          }`}
-        >
+        <div className="sticky top-16 z-30 border-b border-[#E5E2DC] bg-[#EDEAE4]/95 backdrop-blur-xs">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs text-[#4B5563] min-w-0">
               <span className="font-semibold text-[#14171A] truncate">
@@ -565,70 +630,100 @@ export default function App() {
               </span>
             </div>
 
-            {!isSuperAdmin && (
-              <div className="flex items-center gap-3">
-                {/* Mobile Tab Switcher */}
-                <div className="flex md:hidden items-center gap-1 overflow-x-auto">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('katalog')}
-                    className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
-                      activeTab === 'katalog'
-                        ? 'bg-white font-semibold text-[#0F766E]'
-                        : 'text-[#4B5563]'
-                    }`}
-                  >
-                    Katalog
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('history')}
-                    className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
-                      activeTab === 'history'
-                        ? 'bg-white font-semibold text-[#0F766E]'
-                        : 'text-[#4B5563]'
-                    }`}
-                  >
-                    History
-                  </button>
-                  {currentUser.role === 'pemilik_usaha' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('usaha')}
-                        className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
-                          activeTab === 'usaha'
-                            ? 'bg-white font-semibold text-[#0F766E]'
-                            : 'text-[#4B5563]'
-                        }`}
-                      >
-                        Usaha
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('daftar_member')}
-                        className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
-                          activeTab === 'daftar_member'
-                            ? 'bg-white font-semibold text-[#0F766E]'
-                            : 'text-[#4B5563]'
-                        }`}
-                      >
-                        Daftar Member
-                      </button>
-                    </>
-                  )}
-                </div>
-
+            <div className="flex items-center gap-3">
+              {/* Mobile Tab Switcher */}
+              <div className="flex md:hidden items-center gap-1 overflow-x-auto">
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#DC2626] transition-colors cursor-pointer shrink-0"
+                  onClick={() => setActiveTab('katalog')}
+                  className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
+                    activeTab === 'katalog'
+                      ? 'bg-white font-semibold text-[#0F766E]'
+                      : 'text-[#4B5563]'
+                  }`}
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Keluar</span>
+                  Katalog
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('history')}
+                  className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
+                    activeTab === 'history'
+                      ? 'bg-white font-semibold text-[#0F766E]'
+                      : 'text-[#4B5563]'
+                  }`}
+                >
+                  History
+                </button>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('admin')}
+                    className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
+                      activeTab === 'admin'
+                        ? 'bg-white font-semibold text-[#0F766E]'
+                        : 'text-[#4B5563]'
+                    }`}
+                  >
+                    Admin{pendingRegistrationCount > 0 ? ` (${pendingRegistrationCount})` : ''}
+                  </button>
+                )}
+                {currentUser.role === 'pemilik_usaha' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('usaha')}
+                      className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
+                        activeTab === 'usaha'
+                          ? 'bg-white font-semibold text-[#0F766E]'
+                          : 'text-[#4B5563]'
+                      }`}
+                    >
+                      Usaha
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('daftar_member')}
+                      className={`px-2.5 py-1 text-xs rounded-md whitespace-nowrap ${
+                        activeTab === 'daftar_member'
+                          ? 'bg-white font-semibold text-[#0F766E]'
+                          : 'text-[#4B5563]'
+                      }`}
+                    >
+                      Daftar Member
+                    </button>
+                  </>
+                )}
               </div>
-            )}
+
+              {currentUser.role === 'pemilik_usaha' && (
+                <button
+                  type="button"
+                  onClick={handleEnableNotificationsAndSound}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                    notifPermission === 'granted'
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                      : 'bg-white border-[#E5E2DC] text-[#0F766E] hover:bg-[#F0FDFA]'
+                  }`}
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {notifPermission === 'granted'
+                      ? 'Suara & Notif Aktif'
+                      : 'Aktifkan Suara & Notif'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#DC2626] transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Keluar</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -826,18 +921,10 @@ export default function App() {
               </div>
             </div>
           </div>
-        ) : isSuperAdmin && currentUser ? (
-          <AdminDashboardView
-            currentUser={currentUser}
-            registrationRequests={registrationRequests}
-            users={allUsers}
-            invites={invites}
-            usahas={usahas}
-          />
         ) : (
           <div className="space-y-6">
-            {/* Real-time Debt Alerts for Member & Pemilik Usaha */}
-            {currentUser && myDebtSummary.total > 0 && (
+            {/* Real-time Debt Alerts for Super Admin, Pemilik Usaha & Member */}
+            {currentUser && myDebtSummary.total > 0 && activeTab !== 'admin' && (
               <div
                 role="alert"
                 className="bg-[#FFFBEB] border border-[#F59E0B] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -881,7 +968,15 @@ export default function App() {
               </div>
             )}
 
-
+            {activeTab === 'admin' && isSuperAdmin && currentUser && (
+              <AdminDashboardView
+                currentUser={currentUser}
+                registrationRequests={registrationRequests}
+                users={allUsers}
+                invites={invites}
+                usahas={usahas}
+              />
+            )}
 
             {activeTab === 'katalog' && currentUser && (
               <CatalogView
@@ -924,6 +1019,7 @@ export default function App() {
                   usahas={usahas}
                   products={products}
                   orders={ownerOrders}
+                  userDirectory={userDirectory}
                 />
               )}
 
@@ -941,8 +1037,8 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Cart Slide-over Drawer (Pemilik Usaha & Member only) */}
-      {!isSuperAdmin && (
+      {/* Cart Slide-over Drawer (Super Admin, Pemilik Usaha & Member) */}
+      {currentUser && (
         <CartDrawer
           isOpen={cartOpen}
           onClose={() => setCartOpen(false)}
@@ -994,8 +1090,8 @@ export default function App() {
         />
       )}
 
-      {/* Dynamic QRIS Payment Modal (Pemilik Usaha & Member only) */}
-      {!isSuperAdmin && activePaymentOrders.length > 0 && currentUser && (
+      {/* Dynamic QRIS Payment Modal (Super Admin, Pemilik Usaha & Member) */}
+      {activePaymentOrders.length > 0 && currentUser && (
         <QrisPaymentModal
           orders={activePaymentOrders}
           usahas={usahas}
@@ -1010,6 +1106,81 @@ export default function App() {
             setActiveTab('history');
           }}
         />
+      )}
+
+      {/* Prominent Payment Popup Notification with Sound */}
+      {paymentPopup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4"
+          role="alertdialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-white border-2 border-[#0F766E] rounded-2xl shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] flex items-center justify-center shrink-0">
+                  <Volume2 className="w-6 h-6 text-[#15803D]" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
+                    Pembayaran Masuk
+                  </p>
+                  <h3 className="text-base font-bold text-[#14171A]">
+                    {paymentPopup.orderCode || 'Konfirmasi Pembayaran'}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentPopup(null)}
+                aria-label="Tutup popup pembayaran"
+                className="text-[#9CA3AF] hover:text-[#14171A] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-4 space-y-1.5">
+              <p className="text-base font-bold text-[#14171A] leading-snug">
+                {paymentPopup.buyerName} melakukan pembayaran sebesar{' '}
+                <span className="text-[#15803D] font-mono tabular-nums">
+                  {formatRupiah(paymentPopup.amount)}
+                </span>
+              </p>
+              <p className="text-xs text-[#4B5563] leading-relaxed">
+                {paymentPopup.message}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (paymentPopup.notifId) {
+                    markNotificationRead(paymentPopup.notifId);
+                  }
+                  setActiveTab('usaha');
+                  setPaymentPopup(null);
+                }}
+                className="flex-1 py-2.5 px-4 text-xs font-semibold text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] cursor-pointer"
+              >
+                Buka &amp; Konfirmasi Pesanan
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (paymentPopup.notifId) {
+                    markNotificationRead(paymentPopup.notifId);
+                  }
+                  setPaymentPopup(null);
+                }}
+                className="py-2.5 px-4 text-xs font-semibold text-[#4B5563] bg-[#F3F1EC] rounded-lg hover:bg-[#E5E2DC] cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Real-time Toast Notification */}
@@ -1053,6 +1224,8 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }
