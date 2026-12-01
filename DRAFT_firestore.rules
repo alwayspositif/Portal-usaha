@@ -1,0 +1,512 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && userEmailLower() == 'always.positif@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin();
+    }
+
+    function isPemilikUsaha() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'pemilik_usaha';
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'phone', 'role', 'status', 'inviteId', 'registeredByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'phone', 'role', 'status', 'inviteId', 'registeredByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.role in ['super_admin', 'pemilik_usaha', 'member']
+        && data.status in ['active', 'pending']
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.registeredByUid is string && data.registeredByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRegistrationRequest(data) {
+      return data.keys().hasAll(['email', 'name', 'phone', 'role', 'usahaName', 'usahaAddress', 'usahaDescription', 'applicantUid', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'phone', 'role', 'usahaName', 'usahaAddress', 'usahaDescription', 'applicantUid', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.role in ['pemilik_usaha', 'member']
+        && data.usahaName is string && data.usahaName.size() <= 120
+        && data.usahaAddress is string && data.usahaAddress.size() <= 240
+        && data.usahaDescription is string && data.usahaDescription.size() <= 500
+        && data.applicantUid is string && data.applicantUid.size() <= 128
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['email', 'name', 'phone', 'role', 'usahaId', 'usahaName', 'invitedByUid', 'invitedByName', 'status', 'claimedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'phone', 'role', 'usahaId', 'usahaName', 'invitedByUid', 'invitedByName', 'status', 'claimedByUid', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.role in ['pemilik_usaha', 'member']
+        && data.usahaId is string && data.usahaId.size() <= 128
+        && data.usahaName is string && data.usahaName.size() <= 120
+        && isValidId(data.invitedByUid)
+        && data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 100
+        && data.status in ['pending', 'active', 'rejected']
+        && data.claimedByUid is string && data.claimedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsaha(data) {
+      return data.keys().hasAll(['name', 'description', 'address', 'ownerUid', 'ownerName', 'inviteId', 'qrisImage', 'qrisPayload', 'qrisMerchantName', 'qrisNmid', 'isOpen', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'address', 'ownerUid', 'ownerName', 'inviteId', 'qrisImage', 'qrisPayload', 'qrisMerchantName', 'qrisNmid', 'isOpen', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.address is string && data.address.size() <= 240
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.qrisImage is string && data.qrisImage.size() <= 450000
+        && data.qrisPayload is string && data.qrisPayload.size() <= 1024
+        && data.qrisMerchantName is string && data.qrisMerchantName.size() <= 120
+        && data.qrisNmid is string && data.qrisNmid.size() <= 64
+        && data.isOpen is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['usahaId', 'usahaName', 'ownerUid', 'name', 'description', 'category', 'price', 'stock', 'imageUrl', 'isAvailable', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['usahaId', 'usahaName', 'ownerUid', 'name', 'description', 'category', 'price', 'stock', 'imageUrl', 'isAvailable', 'createdAt', 'updatedAt'])
+        && isValidId(data.usahaId)
+        && data.usahaName is string && data.usahaName.size() >= 1 && data.usahaName.size() <= 120
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.price is number && data.price > 0 && data.price <= 100000000
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
+        && data.imageUrl is string && data.imageUrl.size() <= 450000
+        && data.isAvailable is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['orderCode', 'usahaId', 'usahaName', 'usahaOwnerUid', 'buyerUid', 'buyerName', 'buyerRole', 'items', 'totalAmount', 'notes', 'paymentMethod', 'dynamicQrisPayload', 'status', 'buyerPaidAt', 'confirmedAt', 'confirmedByUid', 'rejectionReason', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderCode', 'usahaId', 'usahaName', 'usahaOwnerUid', 'buyerUid', 'buyerName', 'buyerRole', 'items', 'totalAmount', 'notes', 'paymentMethod', 'dynamicQrisPayload', 'status', 'buyerPaidAt', 'confirmedAt', 'confirmedByUid', 'rejectionReason', 'isDelivered', 'deliveredAt', 'paidAmount', 'pendingPaymentAmount', 'payLater', 'createdAt', 'updatedAt'])
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32
+        && isValidId(data.usahaId)
+        && data.usahaName is string && data.usahaName.size() >= 1 && data.usahaName.size() <= 120
+        && data.usahaOwnerUid is string && data.usahaOwnerUid.size() <= 128
+        && isValidId(data.buyerUid)
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 100
+        && data.buyerRole in ['super_admin', 'pemilik_usaha', 'member']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map
+        && data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 500000000
+        && data.notes is string && data.notes.size() <= 300
+        && data.paymentMethod == 'qris'
+        && data.dynamicQrisPayload is string && data.dynamicQrisPayload.size() <= 1024
+        && data.status in ['menunggu_pembayaran', 'menunggu_konfirmasi', 'sudah_bayar', 'ditolak']
+        && data.buyerPaidAt is string && data.buyerPaidAt.size() <= 64
+        && data.confirmedAt is string && data.confirmedAt.size() <= 64
+        && data.confirmedByUid is string && data.confirmedByUid.size() <= 128
+        && data.rejectionReason is string && data.rejectionReason.size() <= 240
+        && (!('isDelivered' in data) || data.isDelivered is bool)
+        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 64))
+        && (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 500000000))
+        && (!('pendingPaymentAmount' in data) || (data.pendingPaymentAmount is number && data.pendingPaymentAmount >= 0 && data.pendingPaymentAmount <= 500000000))
+        && (!('payLater' in data) || data.payLater is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'usahaId', 'orderId', 'orderCode', 'type', 'title', 'message', 'amount', 'senderUid', 'senderName', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'usahaId', 'orderId', 'orderCode', 'type', 'title', 'message', 'amount', 'senderUid', 'senderName', 'isRead', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && data.usahaId is string && data.usahaId.size() <= 128
+        && isValidId(data.orderId)
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32
+        && data.type in ['new_order', 'order_unpaid', 'payment_submitted', 'payment_confirmed', 'payment_rejected', 'order_delivered', 'member_registration_request', 'usaha_registration_request', 'registration_approved', 'registration_rejected']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && data.amount is number && data.amount >= 0 && data.amount <= 500000000
+        && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    // 1. Users (only Super Admin or users with an approved active invite can create a profile)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && request.auth.uid == userId
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email.lower() == userEmailLower()
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'super_admin' && isBootstrappedSuperAdmin()) ||
+          (
+            isValidId(incoming().inviteId)
+            && exists(/databases/$(database)/documents/account_invites/$(incoming().inviteId))
+            && get(/databases/$(database)/documents/account_invites/$(incoming().inviteId)).data.email == userEmailLower()
+            && get(/databases/$(database)/documents/account_invites/$(incoming().inviteId)).data.role == incoming().role
+            && get(/databases/$(database)/documents/account_invites/$(incoming().inviteId)).data.status == 'active'
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().status == existing().status
+            && incoming().inviteId == existing().inviteId
+            && incoming().registeredByUid == existing().registeredByUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // 2. Self-Registration Requests (prospective Member / Pemilik Usaha -> Super Admin approves)
+    match /registration_requests/{requestId} {
+      allow get: if isValidId(requestId)
+        && isVerifiedUser()
+        && (isSuperAdmin() || existing().email == userEmailLower());
+
+      allow list: if isVerifiedUser()
+        && (isSuperAdmin() || resource.data.email == userEmailLower());
+
+      allow create: if isValidId(requestId)
+        && isValidRegistrationRequest(incoming())
+        && incoming().status == 'pending'
+        && incoming().reviewedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().applicantUid == '' || (isSignedIn() && incoming().applicantUid == request.auth.uid));
+
+      allow update: if isValidId(requestId)
+        && isVerifiedUser()
+        && isSuperAdmin()
+        && isValidRegistrationRequest(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // 3. Approved Account Invites (Super Admin approves requests or invites directly; Pemilik Usaha can invite Member)
+    match /account_invites/{inviteId} {
+      allow get: if isValidId(inviteId)
+        && isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || existing().email == userEmailLower()
+          || existing().invitedByUid == request.auth.uid
+        );
+
+      allow list: if isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || resource.data.email == userEmailLower()
+          || resource.data.invitedByUid == request.auth.uid
+        );
+
+      allow create: if isValidId(inviteId)
+        && isVerifiedUser()
+        && isValidInvite(incoming())
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isPemilikUsaha() && incoming().role == 'member' && incoming().status == 'pending' && incoming().claimedByUid == '')
+        );
+
+      allow update: if isValidId(inviteId)
+        && isVerifiedUser()
+        && isValidInvite(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().email == userEmailLower()
+            && incoming().email == existing().email
+            && incoming().role == existing().role
+            && incoming().usahaId == existing().usahaId
+            && incoming().status == 'active'
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId)
+        && isVerifiedUser()
+        && (isSuperAdmin() || existing().invitedByUid == request.auth.uid);
+    }
+
+    // 4. Usahas
+    match /usahas/{usahaId} {
+      allow get: if isValidId(usahaId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(usahaId)
+        && isVerifiedUser()
+        && isValidUsaha(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isPemilikUsaha() && incoming().ownerUid == request.auth.uid)
+        );
+
+      allow update: if isValidId(usahaId)
+        && isVerifiedUser()
+        && isValidUsaha(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'address', 'ownerName', 'qrisImage', 'qrisPayload', 'qrisMerchantName', 'qrisNmid', 'isOpen', 'updatedAt'])
+          ) ||
+          (
+            existing().ownerUid == ''
+            && incoming().ownerUid == request.auth.uid
+            && isValidId(existing().inviteId)
+            && exists(/databases/$(database)/documents/account_invites/$(existing().inviteId))
+            && get(/databases/$(database)/documents/account_invites/$(existing().inviteId)).data.email == userEmailLower()
+            && get(/databases/$(database)/documents/account_invites/$(existing().inviteId)).data.role == 'pemilik_usaha'
+            && get(/databases/$(database)/documents/account_invites/$(existing().inviteId)).data.status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(usahaId) && isSuperAdmin();
+    }
+
+    // 5. Products
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(productId)
+        && isVerifiedUser()
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/usahas/$(incoming().usahaId))
+        && (
+          isSuperAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid
+            && get(/databases/$(database)/documents/usahas/$(incoming().usahaId)).data.ownerUid == request.auth.uid
+          )
+        );
+
+      allow update: if isValidId(productId)
+        && isVerifiedUser()
+        && isValidProduct(incoming())
+        && incoming().usahaId == existing().usahaId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usahaName', 'name', 'description', 'category', 'price', 'stock', 'imageUrl', 'isAvailable', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(productId)
+        && isVerifiedUser()
+        && (isSuperAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 6. Orders
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId)
+        && isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || existing().buyerUid == request.auth.uid
+          || existing().usahaOwnerUid == request.auth.uid
+        );
+
+      allow list: if isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || resource.data.buyerUid == request.auth.uid
+          || resource.data.usahaOwnerUid == request.auth.uid
+        );
+
+      allow create: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrder(incoming())
+        && incoming().buyerUid == request.auth.uid
+        && incoming().status == 'menunggu_pembayaran'
+        && incoming().buyerPaidAt == ''
+        && incoming().confirmedAt == ''
+        && incoming().confirmedByUid == ''
+        && incoming().rejectionReason == ''
+        && (!('isDelivered' in incoming()) || incoming().isDelivered == false)
+        && (!('deliveredAt' in incoming()) || incoming().deliveredAt == '')
+        && (!('paidAmount' in incoming()) || incoming().paidAmount == 0)
+        && (!('pendingPaymentAmount' in incoming()) || incoming().pendingPaymentAmount == 0)
+        && (!('payLater' in incoming()) || incoming().payLater is bool)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/usahas/$(incoming().usahaId))
+        && incoming().usahaOwnerUid == get(/databases/$(database)/documents/usahas/$(incoming().usahaId)).data.ownerUid;
+
+      allow update: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrder(incoming())
+        && incoming().usahaId == existing().usahaId
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().usahaOwnerUid == existing().usahaOwnerUid
+        && incoming().totalAmount == existing().totalAmount
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status != 'sudah_bayar' || existing().usahaOwnerUid == request.auth.uid || isSuperAdmin())
+        && (
+          isSuperAdmin() ||
+          (
+            existing().buyerUid == request.auth.uid
+            && existing().status in ['menunggu_pembayaran', 'ditolak']
+            && incoming().status == 'menunggu_konfirmasi'
+            && (!('pendingPaymentAmount' in incoming()) || (incoming().pendingPaymentAmount is number && incoming().pendingPaymentAmount > 0 && incoming().pendingPaymentAmount <= existing().totalAmount))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'buyerPaidAt', 'pendingPaymentAmount', 'updatedAt'])
+          ) ||
+          (
+            existing().usahaOwnerUid == request.auth.uid
+            && existing().status in ['menunggu_pembayaran', 'menunggu_konfirmasi', 'sudah_bayar', 'ditolak']
+            && incoming().status in ['menunggu_pembayaran', 'sudah_bayar', 'ditolak']
+            && incoming().confirmedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmount', 'pendingPaymentAmount', 'confirmedAt', 'confirmedByUid', 'rejectionReason', 'updatedAt'])
+          ) ||
+          (
+            existing().usahaOwnerUid == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().isDelivered is bool
+            && incoming().deliveredAt is string
+            && incoming().deliveredAt.size() <= 64
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isDelivered', 'deliveredAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(orderId)
+        && isVerifiedUser()
+        && (
+          isSuperAdmin() ||
+          (
+            existing().usahaOwnerUid == request.auth.uid
+            && existing().status in ['sudah_bayar', 'ditolak']
+          )
+        );
+    }
+
+    // 7. Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId)
+        && isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || existing().recipientUid == request.auth.uid
+          || existing().senderUid == request.auth.uid
+        );
+
+      allow list: if isVerifiedUser()
+        && (
+          isSuperAdmin()
+          || resource.data.recipientUid == request.auth.uid
+        );
+
+      allow create: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isValidNotification(incoming())
+        && incoming().senderUid == request.auth.uid
+        && incoming().isRead == false
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && (
+          incoming().recipientUid == get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.usahaOwnerUid
+          || incoming().recipientUid == get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.buyerUid
+          || isSuperAdmin()
+        );
+
+      allow update: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isValidNotification(incoming())
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().orderId == existing().orderId
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && (existing().recipientUid == request.auth.uid || isSuperAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+
+      allow delete: if isValidId(notificationId)
+        && isVerifiedUser()
+        && (isSuperAdmin() || existing().recipientUid == request.auth.uid);
+    }
+  }
+}

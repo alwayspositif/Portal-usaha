@@ -1,0 +1,538 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Approved user profile with role-based access control (super_admin, pemilik_usaha, member).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "pemilik_usaha", "member"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending"]
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "registeredByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "name", "phone", "role", "status", "inviteId", "registeredByUid", "createdAt", "updatedAt"]
+    },
+    "RegistrationRequest": {
+      "title": "RegistrationRequest",
+      "description": "Self-registration request submitted by prospective member or pemilik usaha awaiting Super Admin approval.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "role": {
+          "type": "string",
+          "enum": ["pemilik_usaha", "member"]
+        },
+        "usahaName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "usahaAddress": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "usahaDescription": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "applicantUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "phone", "role", "usahaName", "usahaAddress", "usahaDescription", "applicantUid", "status", "reviewedByUid", "createdAt", "updatedAt"]
+    },
+    "AccountInvite": {
+      "title": "AccountInvite",
+      "description": "Approved account record created by Super Admin (or Pemilik Usaha for member) enabling login with the assigned role.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "role": {
+          "type": "string",
+          "enum": ["pemilik_usaha", "member"]
+        },
+        "usahaId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "usahaName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "rejected"]
+        },
+        "claimedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "phone", "role", "usahaId", "usahaName", "invitedByUid", "invitedByName", "status", "claimedByUid", "createdAt", "updatedAt"]
+    },
+    "Usaha": {
+      "title": "Usaha",
+      "description": "Usaha storefront entity with owner info and static QRIS payload for dynamic payment generation.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "qrisImage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000
+        },
+        "qrisPayload": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "qrisMerchantName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "qrisNmid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "isOpen": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "description", "address", "ownerUid", "ownerName", "inviteId", "qrisImage", "qrisPayload", "qrisMerchantName", "qrisNmid", "isOpen", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Menu or retail item sold by a pemilik usaha with photo and price.",
+      "type": "object",
+      "properties": {
+        "usahaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usahaName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "price": {
+          "type": "number"
+        },
+        "stock": {
+          "type": "number"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000
+        },
+        "isAvailable": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["usahaId", "usahaName", "ownerUid", "name", "description", "category", "price", "stock", "imageUrl", "isAvailable", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Purchase order from any authenticated user to an usaha, including dynamic QRIS and confirmation state.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "usahaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usahaName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "usahaOwnerUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "buyerRole": {
+          "type": "string",
+          "enum": ["super_admin", "pemilik_usaha", "member"]
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 30) of ordered items."
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["qris"]
+        },
+        "dynamicQrisPayload": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "status": {
+          "type": "string",
+          "enum": ["menunggu_pembayaran", "menunggu_konfirmasi", "sudah_bayar", "ditolak"]
+        },
+        "buyerPaidAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "confirmedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "confirmedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "rejectionReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "isDelivered": {
+          "type": "boolean"
+        },
+        "deliveredAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "paidItemIndices": {
+          "type": "array",
+          "description": "Bounded list of item indices confirmed as paid."
+        },
+        "pendingPaymentAmount": {
+          "type": "number"
+        },
+        "pendingItemIndices": {
+          "type": "array",
+          "description": "Bounded list of item indices submitted in current payment awaiting confirmation."
+        },
+        "payLater": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderCode", "usahaId", "usahaName", "usahaOwnerUid", "buyerUid", "buyerName", "buyerRole", "items", "totalAmount", "notes", "paymentMethod", "dynamicQrisPayload", "status", "buyerPaidAt", "confirmedAt", "confirmedByUid", "rejectionReason", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Real-time notification for usaha owners on new orders and payment submissions, and buyers on confirmation.",
+      "type": "object",
+      "properties": {
+        "recipientUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usahaId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "type": {
+          "type": "string",
+          "enum": ["new_order", "order_unpaid", "payment_submitted", "payment_confirmed", "payment_rejected", "order_delivered", "member_registration_request", "usaha_registration_request", "registration_approved", "registration_rejected"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "amount": {
+          "type": "number"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["recipientUid", "usahaId", "orderId", "orderCode", "type", "title", "message", "amount", "senderUid", "senderName", "isRead", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Approved authenticated user profiles with RBAC role."
+    },
+    "/registration_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/RegistrationRequest" },
+      "description": "Self-registration requests from prospective members or pemilik usaha awaiting Super Admin approval."
+    },
+    "/account_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/AccountInvite" },
+      "description": "Approved Pemilik Usaha and Member account authorizations."
+    },
+    "/usahas/{usahaId}": {
+      "schema": { "$ref": "#/entities/Usaha" },
+      "description": "Usaha storefronts, merchant details, and static QRIS data."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Products sold by usaha owners with photo and price."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Orders with dynamic QRIS payload and payment confirmation workflow."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Real-time notifications for usaha owners, buyers, and super admin."
+    }
+  }
+}

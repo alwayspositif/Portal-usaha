@@ -1,0 +1,6 @@
+{
+  "name": "WarungNiaga",
+  "description": "Platform aplikasi warung terintegrasi dengan akun Super Admin, Pemilik Warung, dan Member, katalog produk, notifikasi pesanan real-time, serta QRIS dinamis otomatis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
